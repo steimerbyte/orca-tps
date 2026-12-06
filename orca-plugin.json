@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 2,
+  "id": "omp-tps",
+  "name": "OMP Tokens/s",
+  "version": "0.2.0",
+  "description": "One status bar item with the live agent count and total output t/s; a sidebar panel shows the rate history and per-session rates.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "tps-live",
+        "icon": "bot",
+        "text": "–",
+        "tone": "neutral",
+        "tooltip": "Laufende Agent-Sessions und Summe der Output-t/s."
+      }
+    ],
+    "panels": [
+      {
+        "id": "agents-live",
+        "title": "Agents live",
+        "icon": "bot",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "history:read"
+    }
+  ]
+}
