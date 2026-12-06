@@ -26,6 +26,34 @@
         stroke-linecap: round;
         stroke-linejoin: round;
       }
+      .role {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        stroke: var(--orca-muted-foreground);
+        fill: none;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .role.bot {
+        stroke: var(--orca-primary);
+      }
+      .role.subagent {
+        stroke: var(--orca-muted-foreground);
+      }
+      .role.main {
+        stroke: var(--orca-foreground);
+      }
+      .role svg {
+        width: 14px;
+        height: 14px;
+        display: block;
+      }
+      .dir {
+        color: var(--orca-muted-foreground);
+        font-size: 11px;
+      }
       .count {
         font-size: 20px;
         font-weight: 700;
@@ -103,7 +131,9 @@
     <table id="table" style="display: none">
       <thead>
         <tr>
+          <th style="width: 20px"></th>
           <th>Session</th>
+          <th>Verzeichnis</th>
           <th style="text-align: right">t/s</th>
         </tr>
       </thead>
@@ -122,6 +152,12 @@
       const emptyEl = document.getElementById("empty");
       const W = 400;
       const H = 90;
+      /** Role icons: bot (filled), subagent (nested), main (plain). */
+      const ROLE_ICONS = {
+        bot: '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4H8M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>',
+        subagent: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="12" height="12" rx="2"/><rect x="9" y="9" width="12" height="12" rx="2"/></svg>',
+        main: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      };
 
       function drawWave(history) {
         if (!history || history.length < 2) {
@@ -161,12 +197,19 @@
         tableEl.style.display = "";
         for (const session of state.sessions) {
           const row = document.createElement("tr");
-          const name = document.createElement("td");
-          name.textContent = session.title;
+          const role = document.createElement("td");
+          role.className = "role " + (session.role ?? "main");
+          role.innerHTML = ROLE_ICONS[session.role] ?? ROLE_ICONS.main;
+          role.title = session.role ?? "main";
+          const id = document.createElement("td");
+          id.textContent = session.id;
+          const dir = document.createElement("td");
+          dir.className = "dir";
+          dir.textContent = session.dir;
           const rate = document.createElement("td");
           rate.className = "rate" + (session.live ? " live" : "");
           rate.textContent = String(Math.round(session.rate));
-          row.append(name, rate);
+          row.append(role, id, dir, rate);
           rowsEl.append(row);
         }
       }

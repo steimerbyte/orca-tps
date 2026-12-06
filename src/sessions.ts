@@ -45,12 +45,20 @@ async function readHead(path: string, bytes: number): Promise<string> {
 	}
 }
 
-let index = new Map<string, string>();
+let index = new Map<string, SessionEntry>();
 let indexedAt = 0;
 
-/** Session id -> its own transcript, from the file names under `sessions/`. */
-async function buildIndex(): Promise<Map<string, string>> {
-	const found = new Map<string, string>();
+/** What the index knows about one session: where its transcript is, and its role. */
+interface SessionEntry {
+	path: string;
+	/** Bot: its cwd is an Orca bot home. Subagent: its transcript lives inside the
+	 *  parent's directory. Main: any other top-level session. */
+	role: "bot" | "subagent" | "main";
+}
+
+/** Session id -> its transcript and role, from the file names under `sessions/`. */
+async function buildIndex(): Promise<Map<string, SessionEntry>> {
+	const found = new Map<string, SessionEntry>();
 	const sessions = join(agentRoot(), "sessions");
 	let dirs: string[];
 	try {
@@ -68,7 +76,8 @@ async function buildIndex(): Promise<Map<string, string>> {
 		for (const name of names) {
 			const path = join(sessions, dir, name);
 			if (name.endsWith(".jsonl")) {
-				found.set(name.slice(name.lastIndexOf("_") + 1, -".jsonl".length), path);
+				const id = name.slice(name.lastIndexOf("_") + 1, -".jsonl".length);
+				found.set(id, { path, role: await roleOf(path) });
 				continue;
 			}
 			// A subagent directory: one transcript per agent, named after the agent.
@@ -80,12 +89,30 @@ async function buildIndex(): Promise<Map<string, string>> {
 			}
 			for (const child of children) {
 				if (!child.endsWith(".jsonl")) continue;
-				const id = await subagentSessionId(join(path, child));
-				if (id) found.set(id, join(path, child));
+				const childPath = join(path, child);
+				const id = await subagentSessionId(childPath);
+				if (id) found.set(id, { path: childPath, role: "subagent" });
 			}
 		}
 	}
 	return found;
+}
+
+/** A top-level session's role: a bot when its cwd is an Orca bot home, else main. */
+async function roleOf(path: string): Promise<SessionEntry["role"]> {
+	try {
+		const head = await readHead(path, 4096);
+		for (const line of head.split("\n")) {
+			if (!line.includes('"type":"session"')) continue;
+			const entry = JSON.parse(line) as { type?: string; cwd?: string };
+			if (entry.type === "session" && typeof entry.cwd === "string" && entry.cwd.includes("/.orca/bots/")) {
+				return "bot";
+			}
+		}
+	} catch {
+		// an unreadable transcript is treated as main
+	}
+	return "main";
 }
 
 /** The session id a subagent transcript records, read from its head. */
@@ -111,9 +138,9 @@ export async function recentlyActive(now: number): Promise<string[]> {
 		index = await buildIndex();
 	}
 	const active: string[] = [];
-	for (const [sessionId, path] of index) {
+	for (const [sessionId, entry] of index) {
 		try {
-			if (now - (await stat(path)).mtimeMs < ACTIVE_MS) active.push(sessionId);
+			if (now - (await stat(entry.path)).mtimeMs < ACTIVE_MS) active.push(sessionId);
 		} catch {
 			// A transcript removed under us is simply not running.
 		}
@@ -127,45 +154,43 @@ export async function sessionRate(sessionId: string, now: number): Promise<Sampl
 		indexedAt = now;
 		index = await buildIndex();
 	}
-	const main = index.get(sessionId);
-	if (!main) return undefined;
-	let message = newestAssistant(await readTail(main, TAIL_BYTES));
-	if (!message) message = newestAssistant(await readTail(main, WIDE_TAIL_BYTES));
+	const entry = index.get(sessionId);
+	if (!entry) return undefined;
+	let message = newestAssistant(await readTail(entry.path, TAIL_BYTES));
+	if (!message) message = newestAssistant(await readTail(entry.path, WIDE_TAIL_BYTES));
 	return message ? wholeRate(message) : undefined;
 }
 
-/** The session's name: its title when OMP set one, else its first user message,
- *  shortened. Both live at the front of the transcript, so only its head is read. */
-export async function sessionName(sessionId: string): Promise<string | undefined> {
+/** The directory a session runs in: the last segment of its cwd, read from the
+ *  transcript head. Undefined when it is not indexed or has no cwd. */
+export async function sessionDir(sessionId: string): Promise<string | undefined> {
 	if (!index.has(sessionId)) {
 		index = await buildIndex();
 		indexedAt = Date.now();
 	}
-	const main = index.get(sessionId);
-	if (!main) return undefined;
-	const head = await readHead(main, HEAD_BYTES);
-	for (const line of head.split("\n")) {
-		if (!line.startsWith("{")) continue;
-		let entry: { type?: string; title?: string; message?: { role?: string; content?: unknown } };
-		try {
-			entry = JSON.parse(line) as typeof entry;
-		} catch {
-			continue; // a half-written line is left to the next read
+	const entry = index.get(sessionId);
+	if (!entry) return undefined;
+	try {
+		const head = await readHead(entry.path, 4096);
+		for (const line of head.split("\n")) {
+			if (!line.includes('"type":"session"')) continue;
+			const parsed = JSON.parse(line) as { type?: string; cwd?: string };
+			if (parsed.type === "session" && typeof parsed.cwd === "string" && parsed.cwd) {
+				const segments = parsed.cwd.split("/").filter(Boolean);
+				return segments[segments.length - 1];
+			}
 		}
-		if (entry.type === "title" && typeof entry.title === "string" && entry.title.trim()) {
-			return entry.title.trim();
-		}
-		if (entry.type === "message" && entry.message?.role === "user") {
-			const content = entry.message.content;
-			const text =
-				typeof content === "string"
-					? content
-					: Array.isArray(content)
-						? content.map(part => (typeof part === "object" && part !== null && "text" in part ? String(part.text) : "")).join(" ")
-						: "";
-			const first = text.trim().split("\n")[0] ?? "";
-			if (first) return first.length > 60 ? `${first.slice(0, 57)}…` : first;
-		}
+	} catch {
+		// an unreadable transcript simply has no directory
 	}
 	return undefined;
+}
+
+/** The session's role: bot, subagent or main. Undefined when it is not indexed. */
+export async function sessionRole(sessionId: string): Promise<"bot" | "subagent" | "main" | undefined> {
+	if (!index.has(sessionId)) {
+		index = await buildIndex();
+		indexedAt = Date.now();
+	}
+	return index.get(sessionId)?.role;
 }

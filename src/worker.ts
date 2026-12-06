@@ -5,7 +5,7 @@
 // extension; a session counts as live while its counter is fresh.
 import type { OrcaWorkerApi } from "orca/worker";
 import { publishedCounters } from "./live";
-import { sessionName } from "./sessions";
+import { sessionDir, sessionRole } from "./sessions";
 import { decayedLiveRate, historyView, liveView, type Counter, type PanelState, type Tone } from "./tps";
 
 const LIVE = "tps-live";
@@ -52,20 +52,24 @@ export default function activate(orca: OrcaWorkerApi): void {
 				live.push({ sessionId, counter });
 			}
 
-			// A session's name: its title when OMP set one, else its first message,
-			// shortened; the id is the fallback. Resolved once per session, cached.
-			const names = new Map<string, string>();
+			// Each live session: its short id, the directory it runs in, and its
+			// role (bot, subagent or main). Resolved once per session, cached.
+			const dirs = new Map<string, string>();
+			const roles = new Map<string, "bot" | "subagent" | "main">();
 			await Promise.all(
 				live.map(async ({ sessionId }) => {
-					names.set(sessionId, (await sessionName(sessionId)) ?? sessionId.slice(0, 8));
+					dirs.set(sessionId, (await sessionDir(sessionId)) ?? "");
+					roles.set(sessionId, (await sessionRole(sessionId)) ?? "main");
 				}),
 			);
 
 			const sessions = live
 				.map(({ sessionId, counter }) => ({
-					title: names.get(sessionId) ?? sessionId.slice(0, 8),
+					id: sessionId.slice(0, 8),
+					dir: dirs.get(sessionId) ?? "",
 					rate: decayedLiveRate(counter.rate ?? 0, now - counter.ts),
 					live: true,
+					role: roles.get(sessionId) ?? "main",
 				}))
 				.sort((a, b) => b.rate - a.rate);
 			const total = sessions.reduce((sum, session) => sum + session.rate, 0);

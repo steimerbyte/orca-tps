@@ -117,7 +117,7 @@ export function liveView(count: number, total: number): View {
 export interface PanelState {
 	count: number;
 	total: number;
-	sessions: { title: string; rate: number; live: boolean }[];
+	sessions: { id: string; dir: string; rate: number; live: boolean; role: "bot" | "subagent" | "main" }[];
 	history: number[];
 }
 
