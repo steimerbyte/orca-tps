@@ -10,9 +10,9 @@ import { historyView, liveView, type Counter, type PanelState, type Tone } from 
 
 const LIVE = "tps-live";
 const PANEL = "agents-live";
-const INTERVAL_MS = 2000;
-/** Ring buffer of total-rate samples for the panel's wave: 2 s apart, 4 minutes. */
-const HISTORY_SAMPLES = 120;
+const INTERVAL_MS = 1000;
+/** Ring buffer of total-rate samples for the panel's wave: 1 s apart, 4 minutes. */
+const HISTORY_SAMPLES = 240;
 /** A counter this fresh means the session is streaming now; older ones are idle. */
 const LIVE_WINDOW_MS = 120_000;
 /** A session counts as live only when its decayed rate is above this many t/s.
