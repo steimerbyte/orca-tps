@@ -15,6 +15,9 @@ const INTERVAL_MS = 2000;
 const HISTORY_SAMPLES = 120;
 /** A counter this fresh means the session is streaming now; older ones are idle. */
 const LIVE_WINDOW_MS = 120_000;
+/** A session counts as live only when its decayed rate is above this many t/s.
+ *  OMP's keepalives publish a token or two, which would otherwise read as live. */
+const LIVE_MIN_RATE = 5;
 
 let timer: NodeJS.Timeout | undefined;
 
@@ -43,12 +46,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 			const counters = await publishedCounters();
 
 			// Only live sessions count: those whose OMP meter published a reading
-			// within the window. This covers in-process subagents too — they have no
-			// entry in Orca's session list but do publish a counter. A counter that
-			// has gone stale (the session finished or went idle) drops out.
+			// within the window AND whose decayed rate is above the minimum. OMP's
+			// keepalives publish a token or two, which would otherwise read as live.
+			// This covers in-process subagents too — they have no entry in Orca's
+			// session list but do publish a counter.
 			const live: { sessionId: string; counter: Counter }[] = [];
 			for (const [sessionId, counter] of counters) {
 				if (counter === undefined || counter.rate === null || now - counter.ts > LIVE_WINDOW_MS) continue;
+				if (decayedLiveRate(counter.rate, now - counter.ts) < LIVE_MIN_RATE) continue;
 				live.push({ sessionId, counter });
 			}
 
