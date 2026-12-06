@@ -5,7 +5,8 @@
 // extension; a session counts as live while its counter is fresh.
 import type { OrcaWorkerApi } from "orca/worker";
 import { publishedCounters } from "./live";
-import { decayedLiveRate, historyView, liveView, type PanelState, type Tone } from "./tps";
+import { sessionName } from "./sessions";
+import { decayedLiveRate, historyView, liveView, type Counter, type PanelState, type Tone } from "./tps";
 
 const LIVE = "tps-live";
 const PANEL = "agents-live";
@@ -19,12 +20,6 @@ let timer: NodeJS.Timeout | undefined;
 
 export function deactivate(): void {
 	clearInterval(timer);
-}
-
-interface Reading {
-	rate: number;
-	/** Where the number came from: OMP's live meter. */
-	live: boolean;
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -51,24 +46,27 @@ export default function activate(orca: OrcaWorkerApi): void {
 			// within the window. This covers in-process subagents too — they have no
 			// entry in Orca's session list but do publish a counter. A counter that
 			// has gone stale (the session finished or went idle) drops out.
-			const list: { sessionId: string; title: string }[] = [];
+			const live: { sessionId: string; counter: Counter }[] = [];
 			for (const [sessionId, counter] of counters) {
 				if (counter === undefined || counter.rate === null || now - counter.ts > LIVE_WINDOW_MS) continue;
-				list.push({ sessionId, title: sessionId.slice(0, 8) });
+				live.push({ sessionId, counter });
 			}
 
-			const read = (sessionId: string): Reading | undefined => {
-				const counter = counters.get(sessionId);
-				if (counter === undefined || counter.rate === null) return undefined;
-				// OMP's meter holds its value between messages; age it so a tool
-				// call does not freeze the display. A fresh reading snaps back.
-				return { rate: decayedLiveRate(counter.rate, now - counter.ts), live: true };
-			};
+			// A session's name: its title when OMP set one, else its first message,
+			// shortened; the id is the fallback. Resolved once per session, cached.
+			const names = new Map<string, string>();
+			await Promise.all(
+				live.map(async ({ sessionId }) => {
+					names.set(sessionId, (await sessionName(sessionId)) ?? sessionId.slice(0, 8));
+				}),
+			);
 
-			const sessions = list
-				.map(session => ({ title: session.title, reading: read(session.sessionId) }))
-				.filter(session => session.reading !== undefined)
-				.map(session => ({ title: session.title, rate: session.reading!.rate, live: session.reading!.live }))
+			const sessions = live
+				.map(({ sessionId, counter }) => ({
+					title: names.get(sessionId) ?? sessionId.slice(0, 8),
+					rate: decayedLiveRate(counter.rate ?? 0, now - counter.ts),
+					live: true,
+				}))
 				.sort((a, b) => b.rate - a.rate);
 			const total = sessions.reduce((sum, session) => sum + session.rate, 0);
 

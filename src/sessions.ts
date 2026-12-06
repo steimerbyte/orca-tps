@@ -9,9 +9,10 @@ import { newestAssistant, wholeRate, type Sample } from "./tps";
 const TAIL_BYTES = 256 * 1024;
 /** Second attempt when a large tool result pushed the newest request out of the tail. */
 const WIDE_TAIL_BYTES = 4 * 1024 * 1024;
+/** The head of a transcript holds the session title and its first message. */
+const HEAD_BYTES = 256 * 1024;
 const INDEX_RETRY_MS = 5_000;
 const INDEX_MAX_AGE_MS = 60_000;
-/** A transcript written inside this window counts as a running session. */
 export const ACTIVE_MS = 120_000;
 
 /** The OMP agent directory, the same way the extension derives it. */
@@ -26,6 +27,18 @@ async function readTail(path: string, bytes: number): Promise<string> {
 		const start = Math.max(0, size - bytes);
 		const buffer = Buffer.alloc(size - start);
 		await handle.read(buffer, 0, buffer.length, start);
+		return buffer.toString("utf8");
+	} finally {
+		await handle.close();
+	}
+}
+
+/** The first `bytes` of a file — the session title and first message live at the front. */
+async function readHead(path: string, bytes: number): Promise<string> {
+	const handle = await open(path, "r");
+	try {
+		const buffer = Buffer.alloc(bytes);
+		await handle.read(buffer, 0, bytes, 0);
 		return buffer.toString("utf8");
 	} finally {
 		await handle.close();
@@ -53,11 +66,41 @@ async function buildIndex(): Promise<Map<string, string>> {
 			continue;
 		}
 		for (const name of names) {
-			if (!name.endsWith(".jsonl")) continue;
-			found.set(name.slice(name.lastIndexOf("_") + 1, -".jsonl".length), join(sessions, dir, name));
+			const path = join(sessions, dir, name);
+			if (name.endsWith(".jsonl")) {
+				found.set(name.slice(name.lastIndexOf("_") + 1, -".jsonl".length), path);
+				continue;
+			}
+			// A subagent directory: one transcript per agent, named after the agent.
+			let children: string[];
+			try {
+				children = await readdir(path);
+			} catch {
+				continue;
+			}
+			for (const child of children) {
+				if (!child.endsWith(".jsonl")) continue;
+				const id = await subagentSessionId(join(path, child));
+				if (id) found.set(id, join(path, child));
+			}
 		}
 	}
 	return found;
+}
+
+/** The session id a subagent transcript records, read from its head. */
+async function subagentSessionId(path: string): Promise<string | undefined> {
+	try {
+		const head = await readHead(path, 4096);
+		for (const line of head.split("\n")) {
+			if (!line.includes('"type":"session"')) continue;
+			const entry = JSON.parse(line) as { type?: string; id?: string };
+			if (entry.type === "session" && typeof entry.id === "string" && entry.id) return entry.id;
+		}
+	} catch {
+		// an unreadable transcript simply has no id
+	}
+	return undefined;
 }
 
 /** The sessions whose transcript was written inside the idle window; the fallback
@@ -89,4 +132,40 @@ export async function sessionRate(sessionId: string, now: number): Promise<Sampl
 	let message = newestAssistant(await readTail(main, TAIL_BYTES));
 	if (!message) message = newestAssistant(await readTail(main, WIDE_TAIL_BYTES));
 	return message ? wholeRate(message) : undefined;
+}
+
+/** The session's name: its title when OMP set one, else its first user message,
+ *  shortened. Both live at the front of the transcript, so only its head is read. */
+export async function sessionName(sessionId: string): Promise<string | undefined> {
+	if (!index.has(sessionId)) {
+		index = await buildIndex();
+		indexedAt = Date.now();
+	}
+	const main = index.get(sessionId);
+	if (!main) return undefined;
+	const head = await readHead(main, HEAD_BYTES);
+	for (const line of head.split("\n")) {
+		if (!line.startsWith("{")) continue;
+		let entry: { type?: string; title?: string; message?: { role?: string; content?: unknown } };
+		try {
+			entry = JSON.parse(line) as typeof entry;
+		} catch {
+			continue; // a half-written line is left to the next read
+		}
+		if (entry.type === "title" && typeof entry.title === "string" && entry.title.trim()) {
+			return entry.title.trim();
+		}
+		if (entry.type === "message" && entry.message?.role === "user") {
+			const content = entry.message.content;
+			const text =
+				typeof content === "string"
+					? content
+					: Array.isArray(content)
+						? content.map(part => (typeof part === "object" && part !== null && "text" in part ? String(part.text) : "")).join(" ")
+						: "";
+			const first = text.trim().split("\n")[0] ?? "";
+			if (first) return first.length > 60 ? `${first.slice(0, 57)}…` : first;
+		}
+	}
+	return undefined;
 }
