@@ -6,7 +6,7 @@
 import type { OrcaWorkerApi } from "orca/worker";
 import { publishedCounters } from "./live";
 import { sessionDir, sessionRole } from "./sessions";
-import { decayedLiveRate, historyView, liveView, type Counter, type PanelState, type Tone } from "./tps";
+import { historyView, liveView, type Counter, type PanelState, type Tone } from "./tps";
 
 const LIVE = "tps-live";
 const PANEL = "agents-live";
@@ -53,7 +53,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 			const live: { sessionId: string; counter: Counter }[] = [];
 			for (const [sessionId, counter] of counters) {
 				if (counter === undefined || counter.rate === null || now - counter.ts > LIVE_WINDOW_MS) continue;
-				if (decayedLiveRate(counter.rate, now - counter.ts) < LIVE_MIN_RATE) continue;
+				if (counter.rate < LIVE_MIN_RATE) continue;
 				live.push({ sessionId, counter });
 			}
 
@@ -72,7 +72,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 				.map(({ sessionId, counter }) => ({
 					id: sessionId.slice(0, 8),
 					dir: dirs.get(sessionId) ?? "",
-					rate: decayedLiveRate(counter.rate ?? 0, now - counter.ts),
+					rate: counter.rate ?? 0,
 					live: true,
 					role: roles.get(sessionId) ?? "main",
 				}))
