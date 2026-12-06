@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assert, test } from "orca/testing";
-import { publishedRates } from "./live";
+import { publishedCounters } from "./live";
 
 const NOW = 1_796_417_000_000;
 
@@ -34,8 +34,8 @@ async function withCounters(run: (write: (name: string, body: string) => Promise
 }
 
 test("a missing counter directory means no live numbers", async () => {
-	const rates = await withAgentRoot(join(tmpdir(), "orca-tps-does-not-exist"), () => publishedRates());
-	assert.equal(rates.size, 0);
+	const counters = await withAgentRoot(join(tmpdir(), "orca-tps-does-not-exist"), () => publishedCounters());
+	assert.equal(counters.size, 0);
 });
 
 test("a broken counter file is skipped, a valid one is OMP's number", async () => {
@@ -43,17 +43,19 @@ test("a broken counter file is skipped, a valid one is OMP's number", async () =
 		await write("broken.json", "{not json");
 		await write("empty.json", "");
 		await write("s1.json", counter("s1", 87.3, NOW));
-		const rates = await publishedRates();
-		assert.equal(rates.size, 1);
-		assert.equal(rates.get("s1"), 87.3);
+		const counters = await publishedCounters();
+		assert.equal(counters.size, 1);
+		assert.equal(counters.get("s1")?.rate, 87.3);
+		assert.equal(counters.get("s1")?.ts, NOW);
 	});
 });
 
 test("a meter without a reading leaves the session unmeasured, not at zero", async () => {
 	await withCounters(async write => {
 		await write("s2.json", counter("s2", null, NOW));
-		const rates = await publishedRates();
-		assert.equal(rates.has("s2"), true);
-		assert.equal(rates.get("s2"), undefined);
+		const counters = await publishedCounters();
+		// A null reading is "no reading": the session is absent, so the worker
+		// falls back to the transcript instead of showing zero.
+		assert.equal(counters.has("s2"), false);
 	});
 });

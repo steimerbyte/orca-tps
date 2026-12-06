@@ -1,4 +1,4 @@
-import { historyView, liveView, newestAssistant, parseCounter, wholeRate, type AssistantMessage, type PanelState } from "./tps";
+import { decayedLiveRate, LIVE_DECAY_HALF_LIFE_MS, historyView, liveView, newestAssistant, parseCounter, wholeRate, type AssistantMessage, type PanelState } from "./tps";
 import { assert, test } from "orca/testing";
 
 const message = (extra: Partial<AssistantMessage> = {}): AssistantMessage => ({
@@ -90,4 +90,11 @@ test("a published rate is OMP's own number, a null reading is no reading", () =>
 test("the live item still shows singular and plural session names in its tooltip", () => {
 	assert.equal(liveView(1, 50).tooltip, "1 laufende Session · 50 t/s Summe");
 	assert.equal(liveView(2, 50).tooltip, "2 laufende Sessions · 50 t/s Summe");
+});
+
+test("a live reading decays toward zero while the meter holds between messages", () => {
+	assert.equal(decayedLiveRate(100, 0), 100);
+	assert.equal(decayedLiveRate(100, LIVE_DECAY_HALF_LIFE_MS), 50);
+	assert.equal(decayedLiveRate(100, 2 * LIVE_DECAY_HALF_LIFE_MS), 25);
+	assert.ok(decayedLiveRate(100, 60_000) < 1);
 });

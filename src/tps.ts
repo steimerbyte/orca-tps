@@ -5,6 +5,23 @@
 /** OMP ignores a request whose measured duration is below this. */
 export const MIN_DURATION_MS = 100;
 
+/**
+ * Half-life of the live-reading decay: a session whose OMP meter has not moved for
+ * this long is considered done generating, and its displayed rate falls toward
+ * zero at half this time. OMP's meter holds its value between messages (a tool
+ * execution neither ages nor counts as stream time), so without this the number
+ * freezes during tool calls; the decay makes the display move while a session is
+ * quiet again. A fresh reading always wins, so a resumed stream snaps back to
+ * OMP's own number immediately.
+ */
+export const LIVE_DECAY_HALF_LIFE_MS = 8_000;
+
+/** The rate to display for a live reading published `ageMs` ago. */
+export function decayedLiveRate(rate: number, ageMs: number): number {
+	if (ageMs <= 0) return rate;
+	return rate * 2 ** (-ageMs / LIVE_DECAY_HALF_LIFE_MS);
+}
+
 export interface AssistantMessage {
 	role?: string;
 	timestamp?: number;

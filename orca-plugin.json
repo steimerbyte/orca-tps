@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "omp-tps",
   "name": "OMP Tokens/s",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One status bar item with the live agent count and total output t/s; a sidebar panel shows the rate history and per-session rates.",
   "engines": {
     "orca": ">=1.4.259"

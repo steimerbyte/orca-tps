@@ -5,26 +5,26 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { agentRoot } from "./sessions";
-import { parseCounter } from "./tps";
+import { parseCounter, type Counter } from "./tps";
 
-/** Session id -> OMP's published rate; undefined while its meter had no reading. */
-export async function publishedRates(): Promise<Map<string, number | undefined>> {
-	const rates = new Map<string, number | undefined>();
+/** Session id -> its last published counter, or undefined while its meter had no reading. */
+export async function publishedCounters(): Promise<Map<string, Counter | undefined>> {
+	const counters = new Map<string, Counter | undefined>();
 	const dir = join(agentRoot(), "tps");
 	let names: string[];
 	try {
 		names = await readdir(dir);
 	} catch {
-		return rates; // no counter directory: the extension is not loaded
+		return counters; // no counter directory: the extension is not loaded
 	}
 	for (const name of names) {
 		if (!name.endsWith(".json")) continue;
 		try {
 			const counter = parseCounter(await readFile(join(dir, name), "utf8"));
-			if (counter) rates.set(counter.sessionId, typeof counter.rate === "number" ? counter.rate : undefined);
+			if (counter && typeof counter.rate === "number") counters.set(counter.sessionId, counter);
 		} catch {
 			// a counter caught mid-rename is read again on the next tick
 		}
 	}
-	return rates;
+	return counters;
 }

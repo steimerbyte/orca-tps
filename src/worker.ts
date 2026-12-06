@@ -1,19 +1,19 @@
 /// <reference types="node" />
 // One status bar item (live agent count + total output t/s), polled every 2 s,
 // and a sidebar panel that shows the rate history and per-session rates. The
-// numbers are OMP's own: its live meter when the extension published one, else
-// OMP's whole-request average from the transcript.
+// number is OMP's own live meter, published per session by the omp-tps
+// extension; a session counts as live while its counter is fresh.
 import type { OrcaWorkerApi } from "orca/worker";
-import { publishedRates } from "./live";
-import { recentlyActive, sessionRate } from "./sessions";
-import { historyView, liveView, type PanelState, type Sample, type Tone } from "./tps";
+import { publishedCounters } from "./live";
+import { decayedLiveRate, historyView, liveView, type PanelState, type Tone } from "./tps";
 
 const LIVE = "tps-live";
 const PANEL = "agents-live";
 const INTERVAL_MS = 2000;
-const SESSION_LIMIT = 50;
 /** Ring buffer of total-rate samples for the panel's wave: 2 s apart, 4 minutes. */
 const HISTORY_SAMPLES = 120;
+/** A counter this fresh means the session is streaming now; older ones are idle. */
+const LIVE_WINDOW_MS = 120_000;
 
 let timer: NodeJS.Timeout | undefined;
 
@@ -23,9 +23,8 @@ export function deactivate(): void {
 
 interface Reading {
 	rate: number;
-	/** Where the number came from: OMP's live meter, or its last-request average. */
+	/** Where the number came from: OMP's live meter. */
 	live: boolean;
-	sample?: Sample;
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -41,59 +40,32 @@ export default function activate(orca: OrcaWorkerApi): void {
 		await orca.host.call("statusBar.update", { id, ...view });
 	}
 
-	async function focusedSession(): Promise<{ sessionId: string; title: string } | undefined> {
-		if (!orca.host.has("agents.list")) return undefined;
-		try {
-			const { agents } = await orca.host.call("agents.list", {});
-			const known = agents.filter(agent => agent.sessionId);
-			// A workspace can hold several agents; the one at work is the interesting one.
-			const pick = known.find(agent => agent.state === "working") ?? known[0];
-			if (!pick?.sessionId) return undefined;
-			return { sessionId: pick.sessionId, title: pick.title ?? pick.sessionId.slice(0, 8) };
-		} catch (error) {
-			orca.log(`omp-tps: agents.list: ${(error as Error).message}`);
-			return undefined;
-		}
-	}
-
-	async function runningSessions(now: number): Promise<{ sessionId: string; title: string }[]> {
-		try {
-			if (orca.host.has("agent.listSessions")) {
-				const { sessions } = await orca.host.call("agent.listSessions", { limit: SESSION_LIMIT });
-				return sessions
-					.filter(session => session.running)
-					.map(session => ({ sessionId: session.sessionId, title: session.title || session.sessionId.slice(0, 8) }));
-			}
-		} catch (error) {
-			orca.log(`omp-tps: agent.listSessions: ${(error as Error).message}`);
-		}
-		// Orca cannot say which sessions run: fall back to transcripts written just now.
-		return (await recentlyActive(now)).map(sessionId => ({ sessionId, title: sessionId.slice(0, 8) }));
-	}
-
 	async function tick(): Promise<void> {
 		if (busy) return;
 		busy = true;
 		try {
 			const now = Date.now();
-			const running = await runningSessions(now);
-			const published = await publishedRates();
+			const counters = await publishedCounters();
 
-			// Only sessions without an OMP reading need their transcript read.
-			const fallback = new Map<string, Sample | undefined>();
-			await Promise.all(
-				running
-					.filter(session => published.get(session.sessionId) === undefined)
-					.map(async session => fallback.set(session.sessionId, await sessionRate(session.sessionId, now))),
-			);
+			// Only live sessions count: those whose OMP meter published a reading
+			// within the window. This covers in-process subagents too — they have no
+			// entry in Orca's session list but do publish a counter. A counter that
+			// has gone stale (the session finished or went idle) drops out.
+			const list: { sessionId: string; title: string }[] = [];
+			for (const [sessionId, counter] of counters) {
+				if (counter === undefined || counter.rate === null || now - counter.ts > LIVE_WINDOW_MS) continue;
+				list.push({ sessionId, title: sessionId.slice(0, 8) });
+			}
+
 			const read = (sessionId: string): Reading | undefined => {
-				const live = published.get(sessionId);
-				if (live !== undefined) return { rate: live, live: true };
-				const sample = fallback.get(sessionId);
-				return sample ? { rate: sample.rate, live: false, sample } : undefined;
+				const counter = counters.get(sessionId);
+				if (counter === undefined || counter.rate === null) return undefined;
+				// OMP's meter holds its value between messages; age it so a tool
+				// call does not freeze the display. A fresh reading snaps back.
+				return { rate: decayedLiveRate(counter.rate, now - counter.ts), live: true };
 			};
 
-			const sessions = running
+			const sessions = list
 				.map(session => ({ title: session.title, reading: read(session.sessionId) }))
 				.filter(session => session.reading !== undefined)
 				.map(session => ({ title: session.title, rate: session.reading!.rate, live: session.reading!.live }))
